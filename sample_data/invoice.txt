@@ -1,0 +1,16 @@
+SYNTHETIC SAMPLE DOCUMENT — fictional data for demonstration only.
+
+TAX INVOICE
+
+Invoice Number: INV-2026-1042
+Vendor: Kaveri Cloud Services Pvt Ltd
+Currency: INR
+Invoice Date: 05/12/2026
+Due Date: 04/01/2027
+
+Description: Managed AI platform services, December 2026
+Subtotal: 250,000
+Tax: 45,000
+Total: 295,000
+
+Payment terms: Net 30. Please quote the invoice number on payment.

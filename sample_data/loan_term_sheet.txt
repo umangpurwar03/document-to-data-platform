@@ -1,0 +1,16 @@
+SYNTHETIC SAMPLE DOCUMENT — fictional data for demonstration only.
+
+LOAN TERM SHEET — INDICATIVE TERMS
+
+Borrower: Helios Renewables Ltd
+Lender: Meridian Capital Bank
+Currency: USD
+Facility Amount: $40,000,000
+Spread: 325 bps
+Interest Rate: 8.25%
+Tenor (months): 60
+Leverage Multiple: 3.8x
+Maturity Date: 2031-03-31
+
+Conditions precedent include executed security documents and a
+satisfactory due-diligence report. This term sheet is non-binding.

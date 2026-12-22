@@ -1,0 +1,17 @@
+SYNTHETIC SAMPLE DOCUMENT — fictional data for demonstration only.
+
+PRIVATE MARKETS HOLDING STATEMENT
+
+Fund Name: Aurora Private Credit Fund III
+Borrower: Northwind Logistics Group
+Instrument: Senior Secured Term Loan
+Currency: USD
+Principal Amount: $12,500,000
+Spread: 450 bps
+Interest Rate: 9.75%
+Leverage Multiple: 4.5x
+Valuation Date: 31 Dec 2026
+Maturity Date: 15 Jun 2030
+
+Notes: Position marked at par. Spread is quoted over the reference rate.
+Leverage is total debt to EBITDA at the latest reporting date.
