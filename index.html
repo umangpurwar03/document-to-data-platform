@@ -375,7 +375,7 @@ footer{margin-top:60px;border-top:1px solid var(--line);background:var(--surface
             <div class="fill" id="progressFill"></div>
           </div>
           <div id="progressStages"></div>
-          <p class="progress-note" id="progressNote">The extraction engine is waking up — free-tier servers cold-start in up to ~60 seconds. Your document is queued and will process automatically.</p>
+          <p class="progress-note" id="progressNote">Still working — larger documents and the validation &amp; repair pass can take a little longer on the always-on Cloudflare Workers API. No need to resubmit.</p>
         </div>
 
         <div class="alert error" id="errorAlert" role="alert">
@@ -430,7 +430,7 @@ footer{margin-top:60px;border-top:1px solid var(--line);background:var(--surface
         by typed schemas, and every result is validated before it reaches you.</p>
     </div>
     <div class="card card-pad">
-      <div class="arch-flow" role="img" aria-label="Architecture: document upload from the browser goes to a FastAPI backend, which calls Gemini for structured extraction, runs an agentic validation and repair loop, caches results, and returns JSON, CSV or API output.">
+      <div class="arch-flow" role="img" aria-label="Architecture: document upload from the browser goes to an always-on Cloudflare Workers API, which calls Gemini for structured extraction, runs an agentic validation and repair loop, and returns JSON, CSV or API output. The same API contract is implemented in Python with FastAPI in the repository as a self-host reference.">
         <div class="arch-box">
           <div class="ai" aria-hidden="true"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/></svg></div>
           <h3>Upload</h3>
@@ -439,8 +439,8 @@ footer{margin-top:60px;border-top:1px solid var(--line);background:var(--surface
         <div class="arch-arrow" aria-hidden="true">→</div>
         <div class="arch-box hl">
           <div class="ai" aria-hidden="true"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><path d="M6 6.5h.01M6 17.5h.01"/></svg></div>
-          <h3>FastAPI backend</h3>
-          <p>Python API: file parsing (PDF / DOCX / image OCR), rate limiting, size caps, orchestration.<br><code>POST /extract/file</code></p>
+          <h3>Cloudflare Workers API</h3>
+          <p>Always-on edge API: file parsing (PDF / DOCX / TXT / CSV / image), size caps, orchestration. The same contract ships in Python/FastAPI in the repo as a self-host reference.<br><code>POST /extract/file</code></p>
         </div>
         <div class="arch-arrow" aria-hidden="true">→</div>
         <div class="arch-box hl">
@@ -471,8 +471,9 @@ footer{margin-top:60px;border-top:1px solid var(--line);background:var(--surface
       <div class="arch-notes">
         <div class="note">
           <h4>Secrets stay server-side</h4>
-          <p>The Gemini API key lives only as a secret on the backend host. This page calls the API over HTTPS —
-            visitors never see a key, and nothing sensitive ships to the browser.</p>
+          <p>The Gemini credential lives only as a secret on the Cloudflare Worker (and as a backend secret in the
+            FastAPI reference). This page calls the API over HTTPS — visitors never see a key, and nothing
+            sensitive ships to the browser.</p>
         </div>
         <div class="note">
           <h4>Multiplier-aware numerics</h4>
@@ -500,7 +501,7 @@ footer{margin-top:60px;border-top:1px solid var(--line);background:var(--surface
 <footer>
   <div class="wrap foot-in">
     <div>Built by <b style="color:var(--ink)">Umang Purwar</b> · GenAI Engineer, Bengaluru<br>
-      <span style="color:var(--faint)">Gemini-powered extraction · FastAPI backend · your documents are processed, not stored</span></div>
+      <span style="color:var(--faint)">Gemini-powered extraction · Cloudflare Workers API · FastAPI reference in repo · your documents are processed, not stored</span></div>
     <nav class="foot-links" aria-label="Footer">
       <a href="https://umangpurwar03.github.io/" target="_blank" rel="noopener">Portfolio</a>
       <a href="https://github.com/umangpurwar03/document-to-data-platform" target="_blank" rel="noopener">GitHub repo</a>
@@ -515,17 +516,20 @@ footer{margin-top:60px;border-top:1px solid var(--line);background:var(--surface
 /* ============================================================
    Document to Data Platform — console frontend.
    All extraction happens server-side: this page uploads the
-   document to the FastAPI backend, which calls Gemini with a
-   key held only as a backend secret. No keys, no simulated
+   document to the always-on Cloudflare Workers API, which calls
+   Gemini with a credential held only as a Worker secret. (The
+   Python/FastAPI implementation in the repo is a self-host
+   reference with the same contract.) No keys, no simulated
    results in the browser.
    ============================================================ */
 var API_BASE = (function(){
-  var DEFAULT_API = "https://document-to-data-platform-api.onrender.com";
+  var DEFAULT_API = "https://document-to-data-platform-api.umangpurwar03.workers.dev";
   try{
     var q = new URLSearchParams(window.location.search).get("api");
     if(q){
-      /* Allowlist only: a crafted link must never redirect a visitor's
-         uploaded document to an arbitrary origin. */
+      /* Allowlist only (the deployed workers.dev origin above, or
+         localhost for development): a crafted link must never redirect
+         a visitor's uploaded document to an arbitrary origin. */
       var u = new URL(q);
       var isProjectApi = u.origin === DEFAULT_API;
       var isLocalDev = (u.protocol === "http:" || u.protocol === "https:") &&
@@ -554,7 +558,7 @@ var state = {
   schemaId:"holding",
   customFields:[],
   schemas:FALLBACK_SCHEMAS.slice(),
-  engine:"starting",      /* "online" | "starting" | "offline" */
+  engine:"starting",      /* "online" | "starting" | "unconfigured" | "offline" */
   model:null,
   busy:false,
   lastResult:null,
@@ -584,22 +588,24 @@ function schemaName(id){
 }
 
 /* ============================================================
-   Engine health — poll on load; free-tier cold starts can
-   take ~60s, so keep pinging every 5s for up to ~90s, then
-   keep a slow background check so the pill recovers.
+   Engine health — the Cloudflare Workers API is always-on, so
+   a failed check means unreachable (or not yet configured),
+   never a server waking up. Poll on load, then keep a slow
+   background check so the pill recovers on its own.
    ============================================================ */
-var healthStartedAt = Date.now();
 var healthTimer = null;
 
 function setEngine(status, model){
   state.engine = status;
   if(model) state.model = model;
   var pill = $("enginePill"), text = $("engineText");
-  pill.className = "engine-pill " + status;
+  pill.className = "engine-pill " + (status === "unconfigured" ? "offline" : status);
   if(status === "online"){
     text.textContent = "Engine online" + (state.model ? " · " + state.model : "");
   }else if(status === "starting"){
-    text.textContent = "Engine starting…";
+    text.textContent = "Connecting to engine…";
+  }else if(status === "unconfigured"){
+    text.textContent = "Engine not configured";
   }else{
     text.textContent = "Engine offline";
   }
@@ -625,20 +631,17 @@ function checkHealth(){
     })
     .then(function(data){
       var configured = data.engine_configured !== false;
-      setEngine("online", data.model || null);
-      if(!configured){
+      if(configured){
+        setEngine("online", data.model || null);
+      }else{
+        setEngine("unconfigured", data.model || null);
         showWarn("Extraction engine not configured",
-          "The API is reachable but no Gemini key is configured on the server yet, so extraction will fail until it is added as a backend secret.");
+          "The Cloudflare Workers API is reachable, but the extraction engine is not configured yet — no Gemini credential secret is set on the Worker, so extraction will fail until it is added. Please retry once it is configured.");
       }
       return true;
     })
     .catch(function(){
-      var waited = Date.now() - healthStartedAt;
-      if(waited < 90000){
-        setEngine("starting");
-      }else{
-        setEngine("offline");
-      }
+      setEngine("offline");
       return false;
     });
 }
@@ -648,10 +651,8 @@ function pollHealth(){
     clearTimeout(healthTimer);
     if(ok){
       healthTimer = setTimeout(pollHealth, 60000);       /* keep pill fresh */
-    }else if(Date.now() - healthStartedAt < 90000){
-      healthTimer = setTimeout(pollHealth, 5000);        /* cold-start window */
     }else{
-      healthTimer = setTimeout(pollHealth, 30000);       /* slow retry */
+      healthTimer = setTimeout(pollHealth, 15000);       /* unreachable — retry */
     }
   });
 }
@@ -853,8 +854,7 @@ $("retryBtn").addEventListener("click", function(){ clearAlerts(); runExtraction
 
 /* ============================================================
    Progress — real request in flight; stages advance on a
-   timer and complete when the API responds. If the engine
-   is cold-starting we say so instead of faking speed.
+   timer and complete when the API responds.
    ============================================================ */
 var STAGES = ["Uploading document","Parsing document","Gemini extraction","Validation & repair","Preparing output"];
 var progressTimers = [], elapsedTimer = null, startedAt = 0;
@@ -969,7 +969,7 @@ function runExtraction(){
     setEngine("online", (data && data.model) || state.model);
     if(!data || !Array.isArray(data.fields)){
       showError("Unexpected response",
-        "The extraction API responded without structured fields. Please retry — if it persists, the backend may still be deploying.", true);
+        "The extraction API responded without structured fields. Please retry — if it persists, the engine may not be configured yet.", true);
       return;
     }
     state.lastResult = data;
@@ -984,7 +984,7 @@ function runExtraction(){
     var msg = String(err && err.message || err);
     if(err && err.name === "AbortError"){
       showError("Extraction timed out",
-        "The engine took too long to respond. It may be cold-starting — wait a few seconds and retry; your document is still selected.", true);
+        "The extraction engine took too long to respond. Please retry — your document is still selected.", true);
       checkHealth();
     }else if(err && err.status === 413){
       showError("File too large", "The server rejected this file as too large (10 MB limit). Compress it and try again.", false);
@@ -994,12 +994,11 @@ function runExtraction(){
     }else if(err && err.status){
       showError("Extraction failed", msg, true);
     }else{
-      /* network-level failure: engine starting or offline — never fake a result */
-      setEngine(Date.now() - healthStartedAt < 90000 ? "starting" : "offline");
-      showError("Extraction engine is starting",
-        "The backend didn't respond — free-tier servers sleep when idle and can take up to ~60 seconds to wake. " +
-        "Your document is still selected; wait for the engine pill above to turn green, then retry.", true);
-      healthStartedAt = Date.now();
+      /* network-level failure: engine not configured or unreachable — never fake a result */
+      setEngine("offline");
+      showError("Extraction engine unreachable",
+        "The extraction engine is not configured or unreachable right now. " +
+        "Your document is still selected — please retry in a moment.", true);
       clearTimeout(healthTimer);
       pollHealth();
     }
