@@ -7,6 +7,9 @@ quick-woodland*.json
 credentials*.json
 *.pem
 *.key
+.dev.vars
+.dev.vars.*
+.wrangler/
 
 # Python
 __pycache__/

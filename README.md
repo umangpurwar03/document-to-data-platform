@@ -19,11 +19,13 @@ no employer data or code.
 1. **Upload** a file (PDF, DOCX, TXT, MD, CSV, PNG/JPG/WebP, up to 10 MB)
    or paste document text, and pick an extraction schema — or define your
    own custom fields.
-2. The **FastAPI backend** parses the document server-side (PDF text +
-   page count via pypdf, DOCX via python-docx, CSV/TXT natively) and sends
-   it to **Gemini** with a structured-output schema. PDFs and images are
-   also attached as inline multimodal data, so layout, tables and scanned
-   pages are visible to the model.
+2. The **API on Cloudflare Workers** (free, always-on) parses the
+   document server-side (DOCX unzipped in-Worker, CSV/TXT natively) and
+   sends it to **Gemini** with a structured-output schema. PDFs and
+   images are attached as inline multimodal data, so layout, tables and
+   scanned pages are visible to the model. A FastAPI implementation of
+   the same API lives in [`backend/`](backend/) as the self-host/reference
+   version.
 3. **Agentic validation** normalizes and checks the model's output:
    multiplier-aware numbers (`4.5x` → 4.5, `450 bps`, `9.75%`, `12.5m`),
    ISO dates, currency codes, required/range rules and cross-field
@@ -49,27 +51,29 @@ fabricating results.
   term sheets, plus per-request **custom fields**
 - **Two credential routes, auto-detected** — Google AI Studio API key
   (`GEMINI_API_KEY`) or Vertex AI service account
-  (`GOOGLE_SERVICE_ACCOUNT_JSON`, OAuth2 via google-auth)
+  (`GOOGLE_SERVICE_ACCOUNT_JSON`; the Worker signs an RS256 JWT with
+  WebCrypto and exchanges it for an OAuth2 access token)
 - **Agentic validation** — deterministic normalization + required/range/
   cross-field checks and quality scoring around the probabilistic model
 - **Explainable results** — confidence, evidence snippet, document
   metadata, validation report and pipeline trace in every response
-- **Production hardening** — LRU+TTL response cache (file-hash keys),
-  per-IP rate limiting (stricter for uploads), 10 MB file cap, request
-  timeouts, token limits, JSON repair retry, CORS locked to the frontend
-- **Tested** — pytest suite (API, file parsing, validation, custom
-  fields, unconfigured-engine 503) with Gemini mocked at the transport
-  layer; GitHub Actions CI on every push
+- **Production hardening** — per-IP rate limiting (stricter for uploads),
+  10 MB file cap, request timeouts, token limits, JSON repair retry,
+  CORS locked to the frontend (the FastAPI reference adds an LRU+TTL
+  response cache)
+- **Tested** — pytest suite for the FastAPI reference (API, file parsing,
+  validation, custom fields, unconfigured-engine 503) with Gemini mocked
+  at the transport layer, node unit tests for the Worker's
+  normalization/validation port; GitHub Actions CI on every push
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    UI["Web app<br/>GitHub Pages"] -->|"HTTPS multipart / JSON"| API["FastAPI backend<br/>Render (free tier)"]
-    API --> PARSE["Parse<br/>pypdf · python-docx · CSV"]
+    UI["Web app<br/>GitHub Pages"] -->|"HTTPS multipart / JSON"| API["Extraction API<br/>Cloudflare Workers (free)"]
+    API --> PARSE["Parse<br/>DOCX unzip · CSV · inline PDF/image"]
     PARSE --> PIPE["Extract → Normalize<br/>→ Validate → Output"]
     PIPE -->|"structured output<br/>+ inline PDF/image"| GEMINI["Google Gemini<br/>AI Studio or Vertex AI"]
-    PIPE --> CACHE["LRU cache<br/>TTL, file-hash keys"]
     PIPE -->|"fields + confidence +<br/>validation + trace"| UI
 ```
 
@@ -81,8 +85,12 @@ Full design, request flow, security model and scaling notes:
 ```
 .
 ├── index.html                  # web app frontend (GitHub Pages)
-├── render.yaml                 # Render Blueprint (free-tier backend)
-├── backend/
+├── worker/                     # DEPLOYED API: Cloudflare Worker (free)
+│   ├── src/index.js            # routes, Gemini auth, parsing, validation
+│   ├── wrangler.toml           # vars; secrets set in dashboard
+│   ├── test/                   # node unit tests (normalization)
+│   └── README.md               # deploy + secret setup
+├── backend/                    # FastAPI reference / self-host version
 │   ├── app/
 │   │   ├── main.py             # FastAPI app, CORS, rate limiting
 │   │   ├── documents.py        # PDF/DOCX/TXT/CSV/image parsing
@@ -92,19 +100,23 @@ Full design, request flow, security model and scaling notes:
 │   │   ├── cache.py            # LRU cache with TTL
 │   │   └── config.py           # environment-based settings
 │   ├── tests/                  # pytest: API, parsing, validation
-│   ├── Dockerfile              # binds $PORT (Render)
+│   ├── Dockerfile              # binds $PORT (any container host)
 │   ├── requirements.txt
 │   └── .env.example            # placeholders only — never commit keys
+├── render.yaml                 # alternative: Render Blueprint (backend/)
 ├── docs/architecture.md
 ├── sample_data/                # synthetic sample documents
-└── .github/workflows/          # CI + keep-alive ping for Render
+└── .github/workflows/          # CI
 ```
 
 ## Quickstart
 
 **Use the live app:** https://umangpurwar03.github.io/document-to-data-platform/
 
-**Run the backend locally:**
+**Run the Worker API locally:** `cd worker && npm install && npm run dev`
+(see [worker/README.md](worker/README.md) for secret setup).
+
+**Run the FastAPI reference backend locally:**
 
 ```bash
 cd backend
@@ -145,16 +157,19 @@ curl -X POST http://localhost:8000/extract \
 | Piece | Host | Cost |
 |---|---|---|
 | Frontend | GitHub Pages (this repo) | Free |
-| Backend API | Render free web service via [`render.yaml`](render.yaml) (Docker, `backend/`) | Free tier |
-| CI + keep-alive | GitHub Actions | Free |
+| Backend API | Cloudflare Workers free plan ([`worker/`](worker/), Git integration or `wrangler deploy`) | Free, always-on, no card |
+| CI | GitHub Actions | Free |
 
-On Render, set **one** credential route as environment secrets in the
-dashboard: `GEMINI_API_KEY`, or `GOOGLE_SERVICE_ACCOUNT_JSON` (plus
-optionally `GOOGLE_CLOUD_PROJECT` / `GOOGLE_CLOUD_LOCATION`). Secrets are
-never in git. Render's free tier sleeps after ~15 minutes idle;
-[`.github/workflows/keep-alive.yml`](.github/workflows/keep-alive.yml)
-pings `/health` every 10 minutes to keep it warm (note: 24/7 keep-alive
-uses ~730 of the 750 free instance-hours/month).
+API URL: `https://document-to-data-platform-api.<account-subdomain>.workers.dev`
+(confirm the exact subdomain after first deploy; the frontend API base
+points there).
+
+In the Cloudflare dashboard, set **one** credential route as a Worker
+secret (Worker → Settings → Variables and Secrets):
+`GOOGLE_SERVICE_ACCOUNT_JSON` (paste the full JSON) or `GEMINI_API_KEY`.
+Secrets are never in git. Workers don't sleep, so there is no cold-start
+wake-up and no keep-alive ping. The FastAPI version in `backend/` (with
+`render.yaml`) remains as a self-host/alternative deployment.
 
 ## API summary
 
@@ -166,18 +181,20 @@ uses ~730 of the 750 free instance-hours/month).
 | `POST /extract/file` | Multipart `file` + `schema_id` + `custom_fields?` (JSON) → structured data with document metadata |
 
 Schemas: `private_markets_holding`, `invoice`, `loan_term_sheet`, or
-`custom` with your own fields. Details: [backend/README.md](backend/README.md).
+`custom` with your own fields. Details: [worker/README.md](worker/README.md)
+(deployed API) and [backend/README.md](backend/README.md) (reference).
 
 ## Tech stack
 
-Python · FastAPI · Pydantic · Google Gemini (AI Studio / Vertex AI) ·
-structured outputs · multimodal extraction · agentic validation ·
-pypdf · python-docx · LRU caching · Docker · Render · GitHub Pages ·
-GitHub Actions
+Cloudflare Workers · JavaScript · Python · FastAPI · Pydantic ·
+Google Gemini (AI Studio / Vertex AI) · structured outputs ·
+multimodal extraction · agentic validation · WebCrypto JWT auth ·
+pypdf · python-docx · Docker · GitHub Pages · GitHub Actions
 
 ## Security note
 
-Credentials belong **only** in backend environment secrets on Render.
+Credentials belong **only** in Worker secrets on Cloudflare (or backend
+environment secrets when self-hosting the FastAPI version).
 Nothing in this repository or the public frontend contains a real key,
 and `.gitignore` blocks `.env` and service-account files from ever being
 committed. Uploaded files are parsed in memory and discarded after the
