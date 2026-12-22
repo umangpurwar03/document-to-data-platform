@@ -1,0 +1,28 @@
+name: Keep API alive
+
+# Render's free tier spins the service down after ~15 minutes idle, so
+# the first request after a quiet period takes ~30-60s to wake. This
+# cron pings /health every 10 minutes to keep it warm.
+#
+# Note on free hours: Render free web services include 750 instance
+# hours/month. Pinging 24/7 keeps one service awake ~730 h/month —
+# within the allowance for a single service, but it will consume nearly
+# all of it. Disable this workflow if you run other free services.
+#
+# Set the API_URL repository variable (Settings > Secrets and variables
+# > Actions > Variables) if the service URL differs from the default.
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping health endpoint
+        run: |
+          URL="${{ vars.API_URL || 'https://document-to-data-platform-api.onrender.com/health' }}"
+          echo "Pinging $URL"
+          curl -fsS --max-time 90 "$URL" || echo "Ping failed (service may be waking up)"
