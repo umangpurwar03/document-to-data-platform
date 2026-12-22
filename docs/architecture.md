@@ -14,11 +14,10 @@ flowchart LR
         UI["Web app<br/>GitHub Pages"]
     end
 
-    subgraph Backend["Backend on Render (secrets live here)"]
-        API["FastAPI<br/>/health /schemas<br/>/extract /extract/file"]
+    subgraph Backend["API on Cloudflare Workers (secrets live here)"]
+        API["Worker<br/>/health /schemas<br/>/extract /extract/file"]
         RL["Rate limit<br/>+ 10 MB size cap"]
-        PARSE["Document parsing<br/>pypdf · python-docx · CSV"]
-        CACHE["LRU response cache<br/>TTL, file-hash keys"]
+        PARSE["Document parsing<br/>DOCX unzip · CSV · inline PDF/image"]
         PIPE["Pipeline<br/>Extract → Normalize<br/>→ Validate → Output"]
         VAL["Agentic validation<br/>required · range · cross-field"]
     end
@@ -26,9 +25,8 @@ flowchart LR
     GEMINI["Google Gemini<br/>structured output +<br/>inline PDF/image"]
 
     UI -->|"HTTPS multipart upload / JSON"| API
-    API --> RL --> PARSE --> CACHE
-    CACHE -->|"miss"| PIPE
-    PIPE -->|"AI Studio key or<br/>Vertex AI service account"| GEMINI
+    API --> RL --> PARSE --> PIPE
+    PIPE -->|"AI Studio key or<br/>Vertex AI service account (JWT)"| GEMINI
     PIPE --> VAL
     VAL -->|"fields + confidence + evidence<br/>validation report + trace"| UI
 ```
@@ -39,28 +37,20 @@ flowchart LR
 sequenceDiagram
     participant U as User
     participant F as Frontend (GitHub Pages)
-    participant B as FastAPI backend (Render)
-    participant C as Cache
+    participant B as Worker API (Cloudflare)
     participant G as Gemini
 
     U->>F: Upload PDF/DOCX/TXT/CSV/image, choose schema or custom fields
     F->>B: POST /extract/file (multipart)
     B->>B: Rate limit (stricter for uploads) + 10 MB cap
-    B->>B: Parse in memory (text, pages; PDF/image kept as inline data)
-    B->>C: Lookup hash(schema signature, file bytes, mode)
-    alt Cache hit
-        C-->>B: Previous result
-        B-->>F: Result (cached: true)
-    else Cache miss
-        B->>G: Structured-output request (responseSchema, temp 0,<br/>token cap, timeout, inline file for PDF/image)
-        alt Malformed JSON
-            B->>G: One repair retry with the malformed output
-        end
-        B->>B: Normalize (4.5x, 450 bps, dates, currency)
-        B->>B: Validate (required, ranges, cross-field) + quality score
-        B->>C: Store result
-        B-->>F: Document metadata + fields + confidence +<br/>evidence snippets + report + trace
+    B->>B: Parse in memory (DOCX unzip, CSV/TXT text;<br/>PDF/image kept as inline data)
+    B->>G: Structured-output request (responseSchema, temp 0,<br/>token cap, timeout, inline file for PDF/image)
+    alt Malformed JSON
+        B->>G: One repair retry with the malformed output
     end
+    B->>B: Normalize (4.5x, 450 bps, dates, currency)
+    B->>B: Validate (required, ranges, cross-field) + quality score
+    B-->>F: Document metadata + fields + confidence +<br/>evidence snippets + report + trace
     F-->>U: Structured table/JSON, validation report, export
 ```
 
@@ -73,6 +63,9 @@ never fabricates extraction results; there is no silent fallback.
 | Component | Responsibility |
 |---|---|
 | Frontend (`index.html`, repo root) | Web app on GitHub Pages: file upload, schema/custom-field selection, results with confidence + evidence, validation report, history, JSON/CSV export. Talks only to the backend API; holds no credentials. |
+| `worker/src/index.js` | **Deployed API** (Cloudflare Workers, single dependency-free file): routes, CORS (Pages origin), best-effort per-IP rate limiting, DOCX unzip + CSV/TXT parsing, inline PDF/image, Gemini transport (AI Studio key; Vertex AI via WebCrypto RS256 JWT → OAuth2, token cached in-isolate), JSON repair retry, normalization + validation port, error mapping (413/415/422/429/502/503). |
+| `worker/wrangler.toml` | Worker name, compatibility date, plain vars (location, model, CORS). Secrets are set in the Cloudflare dashboard, never here. |
+| `backend/` | FastAPI implementation of the identical contract — self-host/reference version (adds pypdf text extraction and an LRU+TTL response cache). |
 | `backend/app/main.py` | FastAPI app: routes, CORS (Pages origin), per-IP rate limiting (uploads stricter), cache wiring, size limits, error mapping (413/415/422/429/502/503). |
 | `backend/app/documents.py` | In-memory parsing: PDF text + pages via pypdf (bytes also kept for Gemini inline data), DOCX paragraphs/tables via python-docx, TXT/MD/CSV text, images as inline data. |
 | `backend/app/schemas.py` | Extraction schemas — single source of truth driving the Gemini prompt, the structured-output `responseSchema`, and validation. Custom-field resolution/merging. |
@@ -80,7 +73,7 @@ never fabricates extraction results; there is no silent fallback.
 | `backend/app/validation.py` | Multiplier-aware numeric parsing (`4.5x`, `450 bps`, `12.5m`), ISO date and currency normalization, required/range/cross-field rules, quality score. |
 | `backend/app/cache.py` | Thread-safe in-memory LRU cache with TTL, keyed by schema signature + content hash. |
 | `backend/app/config.py` | Environment-only configuration; credential-route auto-detection. |
-| `render.yaml` | Render Blueprint: free Docker web service, health checks, secret env vars. |
+| `render.yaml` | Alternative deployment: Render Blueprint for the FastAPI backend (Docker, secret env vars). Not the primary host — Render's free tier demanded card verification. |
 | `sample_data/` | Synthetic sample documents matching each schema. |
 
 ## Design decisions
@@ -110,8 +103,9 @@ never fabricates extraction results; there is no silent fallback.
 
 ## Security
 
-- Credentials exist **only** as backend environment secrets on Render
-  (`GEMINI_API_KEY` or `GOOGLE_SERVICE_ACCOUNT_JSON`). They are never in
+- Credentials exist **only** as Worker secrets on Cloudflare
+  (`GEMINI_API_KEY` or `GOOGLE_SERVICE_ACCOUNT_JSON`, pasted in the
+  dashboard; backend env secrets when self-hosting). They are never in
   this repository, never in frontend code, and never sent to browsers —
   GitHub Pages is public, so anything shipped there is public.
 - `.gitignore` blocks `.env`, service-account JSON and key files;
@@ -124,9 +118,11 @@ never fabricates extraction results; there is no silent fallback.
 
 ## Scaling notes
 
-- The cache and rate limiter are in-memory: correct for a single
-  instance. For multi-instance production, move both to Redis and put
-  the API behind a load balancer; the pipeline itself is stateless.
+- The Worker's rate limiter is an in-isolate map: best-effort across
+  edge isolates, fine at portfolio scale. A hard limit would use
+  Durable Objects; repeat-document caching could use the Cache API
+  (the FastAPI reference ships an in-memory LRU+TTL cache). The pipeline
+  itself is stateless.
 - Extraction is embarrassingly parallel per document; a queue
   (e.g. Cloud Tasks / SQS) plus workers would handle batch ingestion.
 - Model cost is bounded by `MAX_OUTPUT_TOKENS`, input caps, caching of
@@ -137,13 +133,14 @@ never fabricates extraction results; there is no silent fallback.
 | Piece | Host | Cost |
 |---|---|---|
 | Frontend | GitHub Pages (this repo) | Free |
-| Backend API | Render free web service via `render.yaml` (Docker, `backend/`, binds `$PORT`) | Free tier |
+| Backend API | Cloudflare Workers free plan (`worker/`, dashboard Git integration or `wrangler deploy`) | Free, always-on, no card |
 | CI | GitHub Actions (`.github/workflows/ci.yml`) | Free |
-| Keep-alive | GitHub Actions cron pinging `/health` every 10 min | Free |
 
-Render free instances sleep after ~15 minutes idle (first request then
-takes ~30–60 s to wake). The keep-alive workflow
-(`.github/workflows/keep-alive.yml`) pings the health endpoint — set the
-`API_URL` repository variable if the service URL differs. Note the free
-allowance is 750 instance-hours/month: 24/7 keep-alive for one service
-uses ~730 h, so disable it if other free services share the account.
+API URL: `https://document-to-data-platform-api.<account-subdomain>.workers.dev`
+— confirm the exact subdomain after first deploy and point the frontend
+API base at it. Workers don't sleep, so there is no cold-start wake-up
+and no keep-alive ping (the old Render keep-alive workflow was removed).
+Workers Free allows 100k requests/day with 10 ms CPU per request (time
+waiting on Gemini doesn't count as CPU) — ample for this product.
+Alternative: self-host the FastAPI backend in `backend/` anywhere Docker
+runs (`render.yaml` included); it implements the identical contract.
