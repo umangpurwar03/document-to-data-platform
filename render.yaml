@@ -1,0 +1,39 @@
+# Render Blueprint — free-tier backend for Document to Data Platform.
+# Frontend is static on GitHub Pages; this service is the FastAPI +
+# Gemini extraction API. Secrets are set in the Render dashboard
+# (sync: false = Render prompts for the value, it is never in git).
+services:
+  - type: web
+    name: document-to-data-platform-api
+    runtime: docker
+    plan: free
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    envVars:
+      # --- Gemini credentials: set ONE route in the Render dashboard ---
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GOOGLE_SERVICE_ACCOUNT_JSON
+        sync: false
+      # Or upload the key as a Render Secret File named gemini-key.json
+      # (mounted at /etc/secrets/gemini-key.json) and leave the above empty.
+      - key: GOOGLE_SERVICE_ACCOUNT_FILE
+        value: /etc/secrets/gemini-key.json
+      - key: GOOGLE_CLOUD_PROJECT
+        sync: false
+      - key: GOOGLE_CLOUD_LOCATION
+        value: us-central1
+      - key: GEMINI_MODEL
+        value: gemini-2.5-flash
+      # Never enable demo mode in production.
+      - key: ALLOW_DEMO_MODE
+        value: "false"
+      - key: CORS_ORIGINS
+        value: https://umangpurwar03.github.io
+      - key: MAX_FILE_BYTES
+        value: "10485760"
+      - key: FILE_RATE_LIMIT_REQUESTS
+        value: "10"
+      - key: RATE_LIMIT_REQUESTS
+        value: "30"
