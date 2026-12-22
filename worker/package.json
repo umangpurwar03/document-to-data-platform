@@ -1,0 +1,1 @@
+{"description":"Document to Data Platform extraction API on Cloudflare Workers (Gemini structured extraction + agentic validation).","devDependencies":{"wrangler":"^4.0.0"},"main":"src/index.js","name":"document-to-data-platform-api","private":true,"scripts":{"deploy":"wrangler deploy","dev":"wrangler dev","test":"node --test test/"},"type":"module","version":"1.0.0"}

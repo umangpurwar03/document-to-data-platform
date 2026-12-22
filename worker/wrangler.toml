@@ -1,0 +1,18 @@
+# Cloudflare Workers config — deployed API for Document to Data Platform.
+# Free plan, always-on, no card. Secrets are NOT set here; add them in the
+# Cloudflare dashboard (Worker > Settings > Variables and Secrets) or via
+# `wrangler secret put GOOGLE_SERVICE_ACCOUNT_JSON`.
+
+name = "document-to-data-platform-api"
+main = "src/index.js"
+compatibility_date = "2025-01-01"
+
+[vars]
+GOOGLE_CLOUD_LOCATION = "us-central1"
+GEMINI_MODEL = "gemini-2.5-flash"
+CORS_ORIGINS = "https://umangpurwar03.github.io"
+# GOOGLE_CLOUD_PROJECT = ""  # optional; defaults to project_id in the SA JSON
+
+# Secrets (set in dashboard / wrangler secret put, never in git):
+#   GOOGLE_SERVICE_ACCOUNT_JSON  full service-account JSON (Vertex AI route)
+#   GEMINI_API_KEY               alternative AI Studio key route
